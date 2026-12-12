@@ -14,12 +14,16 @@ import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.net.toUri
 import com.google.common.truth.Truth.assertThat
+import com.google.common.truth.Truth.assertWithMessage
 import io.element.android.features.enterprise.api.EnterpriseService
 import io.element.android.features.enterprise.test.FakeEnterpriseService
 import io.element.android.libraries.core.coroutine.CoroutineDispatchers
 import io.element.android.libraries.matrix.test.A_SESSION_ID
+import io.element.android.libraries.matrix.test.core.aBuildMeta
 import io.element.android.libraries.preferences.api.store.AppPreferencesStore
 import io.element.android.libraries.preferences.api.store.NotificationSound
+import io.element.android.libraries.preferences.impl.store.DefaultAppPreferencesStore
+import io.element.android.libraries.preferences.test.FakePreferenceDataStoreFactory
 import io.element.android.libraries.preferences.test.InMemoryAppPreferencesStore
 import io.element.android.services.toolbox.test.strings.FakeStringProvider
 import io.element.android.tests.testutils.robolectric.RobolectricTest
@@ -27,10 +31,16 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
 import io.mockk.verify
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import kotlin.concurrent.thread
 
 class NotificationChannelsTest : RobolectricTest() {
     @Test
@@ -485,6 +495,44 @@ class NotificationChannelsTest : RobolectricTest() {
         val result = channels.readRingingCallChannelSound()
 
         assertThat(result).isEqualTo(NotificationSound.Custom(customUri.toString()))
+    }
+
+    @Test
+    @Config(sdk = [Build.VERSION_CODES.TIRAMISU])
+    fun `init - does not block the main thread when a main thread edit of the preferences store is pending`() {
+        // Robolectric runs the test on the main thread, so this is the thread Dispatchers.Main dispatches to.
+        val mainThread = Thread.currentThread()
+        val appPreferencesStore = DefaultAppPreferencesStore(
+            buildMeta = aBuildMeta(),
+            preferenceDataStoreFactory = FakePreferenceDataStoreFactory(),
+        )
+        // What the login screens do when a login succeeds: edit the store from a main thread coroutine.
+        // DataStore runs the transform of an edit in the context of its caller, so this edit can only
+        // complete once the main thread is free again.
+        val mainScope = CoroutineScope(Dispatchers.Main)
+        mainScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            appPreferencesStore.addHomeserverToHistory("https://example.org")
+        }
+        // Do not wait forever if the constructor blocks: interrupt the main thread instead.
+        val watchdog = thread {
+            try {
+                Thread.sleep(10_000)
+                mainThread.interrupt()
+            } catch (_: InterruptedException) {
+                // The constructor returned in time
+            }
+        }
+
+        // A fresh install (sound version 0, SystemDefault), so that init migrates the sound, on the main thread.
+        val result = runCatching { createNotificationChannels(appPreferencesStore = appPreferencesStore) }
+
+        watchdog.interrupt()
+        watchdog.join()
+        Thread.interrupted()
+        mainScope.cancel()
+        assertWithMessage("DefaultNotificationChannels() was still blocking the main thread after 10 seconds")
+            .that(result.exceptionOrNull())
+            .isNull()
     }
 
     private fun createNotificationChannels(
