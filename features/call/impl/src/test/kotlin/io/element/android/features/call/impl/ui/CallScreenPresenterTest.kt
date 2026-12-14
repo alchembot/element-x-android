@@ -250,6 +250,56 @@ class CallScreenPresenterTest {
     }
 
     @Test
+    fun `present - a widget that is still loading after 10 seconds is not aborted`() = runTest {
+        val navigator = FakeCallScreenNavigator()
+        val widgetDriver = FakeMatrixWidgetDriver()
+        val presenter = createCallScreenPresenter(
+            callData = CallData(A_SESSION_ID, A_ROOM_ID, false),
+            widgetDriver = widgetDriver,
+            navigator = navigator,
+            dispatchers = testCoroutineDispatchers(useUnconfinedTestDispatcher = true),
+            screenTracker = FakeScreenTracker {},
+        )
+        val messageInterceptor = FakeWidgetMessageInterceptor()
+        presenter.test {
+            // Give it time to load the URL and WidgetDriver
+            advanceTimeBy(1.seconds)
+            skipItems(2)
+            val initialState = awaitItem()
+            initialState.eventSink(CallScreenEvent.SetupMessageChannels(messageInterceptor))
+            // On a slow device the widget only starts talking to the app after 9 seconds...
+            advanceTimeBy(9.seconds)
+            messageInterceptor.givenInterceptedMessage(
+                """
+                    {
+                        "action":"supported_api_versions",
+                        "api":"fromWidget",
+                        "widgetId":"1",
+                        "requestId":"1"
+                    }
+                """.trimIndent()
+            )
+            // ...and reports its content as loaded 2 seconds later
+            advanceTimeBy(2.seconds)
+            messageInterceptor.givenInterceptedMessage(
+                """
+                    {
+                        "action":"content_loaded",
+                        "api":"fromWidget",
+                        "widgetId":"1",
+                        "requestId":"2"
+                    }
+                """.trimIndent()
+            )
+            advanceTimeBy(1.seconds)
+            val finalState = expectMostRecentItem()
+            // The call is joined and the user is not forced out of it
+            assertThat(finalState.isCallActive).isTrue()
+            assertThat(finalState.webViewError).isNull()
+        }
+    }
+
+    @Test
     fun `present - automatically sets the isInCall state when starting the call and disposing the screen`() = runTest {
         val navigator = FakeCallScreenNavigator()
         val widgetDriver = FakeMatrixWidgetDriver()
