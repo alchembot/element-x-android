@@ -142,7 +142,8 @@ class CallScreenPresenter(
                 // Wait for the call to be joined, if it takes too long, we display an error
                 delay(10.seconds)
 
-                if (!isWidgetLoaded) {
+                // A widget that has started talking to us is still loading: leave it, as for WebView errors
+                if (!isWidgetLoaded && !ignoreWebViewError) {
                     Timber.w("The call took too long to load. Displaying an error before exiting.")
 
                     // This will display a simple 'Sorry, an error occurred' dialog and force the user to exit the call
