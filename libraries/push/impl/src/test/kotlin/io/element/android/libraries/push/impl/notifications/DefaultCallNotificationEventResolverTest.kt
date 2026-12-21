@@ -28,8 +28,11 @@ import io.element.android.libraries.push.impl.notifications.model.NotifiableMess
 import io.element.android.libraries.push.impl.notifications.model.NotifiableRingingCallEvent
 import io.element.android.services.appnavstate.test.FakeAppForegroundStateService
 import io.element.android.services.toolbox.test.strings.FakeStringProvider
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
+import kotlin.time.Duration.Companion.seconds
 
 class DefaultCallNotificationEventResolverTest {
     @Test
@@ -161,6 +164,33 @@ class DefaultCallNotificationEventResolverTest {
         )
         val result = resolver.resolveEvent(A_SESSION_ID, notificationData)
         assertThat(result.getOrNull()).isEqualTo(expectedResult)
+    }
+
+    @Test
+    fun `resolve CallNotify - RING still rings when the room info shows the call after 3 seconds`() = runTest {
+        val baseRoom = FakeBaseRoom(
+            sessionId = A_SESSION_ID,
+            roomId = A_ROOM_ID,
+            // The client woken by the push has not synced the call yet
+            initialRoomInfo = aRoomInfo(hasRoomCall = false),
+        )
+        val client = FakeMatrixClient().apply {
+            givenGetRoomResult(A_ROOM_ID, FakeJoinedRoom(baseRoom = baseRoom))
+        }
+        // The sync catches up 4 seconds after the push, while the call is still ringing
+        backgroundScope.launch {
+            delay(4.seconds)
+            baseRoom.givenRoomInfo(aRoomInfo(hasRoomCall = true))
+        }
+
+        val resolver = createDefaultNotifiableEventResolver(
+            clientProvider = FakeMatrixClientProvider(getClient = { Result.success(client) }),
+        )
+        val notificationData = aNotificationData(
+            content = NotificationContent.MessageLike.RtcNotification(A_USER_ID_2, RtcNotificationType.RING, CallIntent.VIDEO, 60_567)
+        )
+        val result = resolver.resolveEvent(A_SESSION_ID, notificationData)
+        assertThat(result.getOrNull()).isInstanceOf(NotifiableRingingCallEvent::class.java)
     }
 
     private fun createDefaultNotifiableEventResolver(
