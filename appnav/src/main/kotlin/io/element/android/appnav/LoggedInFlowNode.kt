@@ -747,8 +747,21 @@ private class AttachRoomOperation(
                 element.key.navTarget is LoggedInFlowNode.NavTarget.Room
             }
 
-            // If the room already existed, remove it from the stack and add a new node at the end
-            if (existingRoomElement != null) {
+            val requestElement = currentElements.lastOrNull()?.takeIf {
+                it.targetState == ACTIVE && it.key.navTarget is LoggedInFlowNode.NavTarget.IncomingVerificationRequest
+            }
+            if (requestElement != null) {
+                // The request was received while the room was being opened, for instance after accepting an invite: open the room below it
+                currentElements.filter { it != requestElement && it != existingRoomElement } +
+                    BackStackElement(
+                        key = NavKey(roomTarget),
+                        fromState = STASHED,
+                        targetState = STASHED,
+                        operation = this
+                    ) +
+                    requestElement
+            } else if (existingRoomElement != null) {
+                // If the room already existed, remove it from the stack and add a new node at the end
                 currentElements.mapNotNull { element ->
                     if (element == existingRoomElement) {
                         null
